@@ -1,0 +1,97 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Parameterized Launch Template for High-Availability WordPress deployment
+  backed by Amazon Aurora MySQL and Amazon EFS.
+
+Parameters:
+  DBName:
+    Type: String
+    Default: WPDatabase
+    Description: Name of the WordPress MySQL database
+  DBEndpoint:
+    Type: String
+    Default: <YOUR_AURORA_CLUSTER_ENDPOINT>
+    Description: Aurora MySQL cluster writer endpoint
+  DBUser:
+    Type: String
+    Default: admin
+    Description: Master database username
+  DBPassword:
+    Type: String
+    NoEcho: true
+    Default: <YOUR_DB_PASSWORD>
+    Description: Master database password
+  WPAdminUser:
+    Type: String
+    Default: wpadmin
+    Description: WordPress administrator username
+  WPAdminPassword:
+    Type: String
+    NoEcho: true
+    Default: <YOUR_WP_ADMIN_PASSWORD>
+    Description: WordPress administrator password
+  WPAdminEmail:
+    Type: String
+    Default: admin@example.com
+    Description: WordPress administrator email
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t3.medium
+    Description: EC2 instance type for web servers
+  ALBDnsName:
+    Type: String
+    Default: <YOUR_ALB_DNS_NAME>
+    Description: DNS name of the Application Load Balancer
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  WPElasticFileSystemID:
+    Type: String
+    Default: <YOUR_EFS_FILESYSTEM_ID>
+    Description: EFS File System ID for shared wp-content storage
+
+Resources:
+  LabLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: LabLaunchTemplate
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        Monitoring:
+          Enabled: true
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            dnf update -y
+            dnf install -y httpd php php-mysqlnd amazon-efs-utils mariadb105 wget
+            systemctl enable --now httpd
+
+            # Mount shared EFS volume for persistent WordPress files
+            mkdir -p /var/www/html
+            echo "${WPElasticFileSystemID}:/ /var/www/html efs _netdev,tls 0 0" >> /etc/fstab
+            mount -a
+
+            # Download and configure WordPress if not already present on EFS
+            if [ ! -f /var/www/html/wp-config.php ]; then
+              cd /tmp
+              wget -q https://wordpress.org/latest.tar.gz
+              tar -xzf latest.tar.gz
+              cp -rn wordpress/* /var/www/html/
+              cp /var/www/html/wp-config-sample.php /var/www/html/wp-config.php
+              sed -i "s/database_name_here/${DBName}/g" /var/www/html/wp-config.php
+              sed -i "s/username_here/${DBUser}/g" /var/www/html/wp-config.php
+              sed -i "s/password_here/${DBPassword}/g" /var/www/html/wp-config.php
+              sed -i "s/localhost/${DBEndpoint}/g" /var/www/html/wp-config.php
+              chown -R apache:apache /var/www/html
+            fi
+            systemctl restart httpd
+
+Outputs:
+  LaunchTemplateId:
+    Description: ID of the created EC2 Launch Template
+    Value: !Ref LabLaunchTemplate
